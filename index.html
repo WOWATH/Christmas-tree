@@ -81,7 +81,7 @@
 
 <input type="file" id="upload-btn" accept="image/*" multiple />
 <button id="bgm-btn">🔊 BGM</button>
-<video id="video-preview" autoplay playsinline></video>
+<video id="video-preview" autoplay playsinline muted></video>
 <div id="canvas-container"></div>
 
 <!-- Three core -->
@@ -513,10 +513,13 @@ hands.setOptions({
 });
 
 hands.onResults(onHandResults);
-
+videoElement.muted = true;
+videoElement.setAttribute('playsinline', '');
+videoElement.setAttribute('muted', '');
 const cameraMP = new Camera(videoElement, {
   onFrame: async () => { await hands.send({ image: videoElement }); },
-  width: 640, height: 480
+  width: 480,
+  height: 360
 });
 cameraMP.start().catch(err => console.warn('Camera start failed:', err));
 
