@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+	<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
+
+  <meta charset="UTF-8" />
+  <title>Magic Xmas - Gesture Control 3D Tree</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #050a05; font-family: 'Segoe UI', sans-serif; }
+    #canvas-container { width: 100vw; height: 100vh; }
+    #ui-layer { position: absolute; top: 18px; left: 18px; color: #d4af37; pointer-events: none; text-shadow: 0 0 12px rgba(212,175,55,.35); }
+    #ui-layer h1 { margin: 0 0 8px 0; font-size: 18px; letter-spacing: 1px; }
+    #ui-layer p { margin: 6px 0; font-size: 13px; opacity: .9; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; border:1px solid rgba(212,175,55,.35); margin-left:8px; font-size:12px; opacity:.9; }
+    #video-preview { position: absolute; bottom: 16px; right: 16px; width: 240px; height: 180px; border: 2px solid #d4af37; border-radius: 10px; transform: scaleX(-1); opacity:.85; }
+    #upload-btn { position: absolute; bottom: 16px; left: 16px; pointer-events: auto; background: #d4af37; color: #050a05; border: none; padding: 10px 14px; border-radius: 8px; cursor: pointer; font-weight: 700; box-shadow: 0 6px 20px rgba(212,175,55,.25); }
+  #bgm-btn{
+    position:absolute; bottom:16px; left:140px;
+    pointer-events:auto;
+    background: rgba(212,175,55,.18);
+    color:#ffe9a6;
+    border:1px solid rgba(212,175,55,.45);
+    padding:10px 14px; border-radius:8px;
+    cursor:pointer; font-weight:700;
+    backdrop-filter: blur(6px);
+  }
+	#loading { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: #050a05; display: flex; justify-content: center; align-items: center; color: gold; z-index: 100; }
+    #top-text { position:absolute; top:16px; left:50%; transform:translateX(-50%); text-align:center; color:#fff; pointer-events:none; }
+#top-text .en {
+  font-family: 'Cinzel', serif;
+  font-size: 52px;
+  font-weight: 700;
+  letter-spacing: 0.18em;      /* 核心：高级感来自字距 */
+  text-transform: uppercase;
+
+  background: linear-gradient(
+    90deg,
+    #ffffff,
+    #ffe9a6 40%,
+    #ffffff 60%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+
+  text-shadow:
+    0 0 18px rgba(255,233,166,0.35),
+    0 0 36px rgba(255,233,166,0.15);
+}
+#top-text .cn {
+  margin-top: 10px;
+  font-family: 'Playfair Display', 'Noto Serif SC', serif;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+
+  color: #ffe9a6;
+  opacity: 0.92;
+
+  text-shadow:
+    0 0 14px rgba(255,233,166,0.35);
+}
+  </style>
+</head>
+<body>
+
+<div id="loading">✨ 正在加载圣诞魔法...</div>
+
+<div id="top-text">
+  <div class="en">Merry     Christmas       
+	</div>
+  <div class="cn">  李爱上卢的~第五个周年纪念日快乐</div>
+</div>
+
+<div id="ui-layer">
+  <h1>CHRISTMAS HAND-MAGIC <span class="badge" id="state-badge">CLOSE</span></h1>
+  <p>🖐️ 五指张开: 散开 | ✊ 握拳: 合拢</p>
+  <p>🤏 捏合/抓取: 抓住照片进入放大态</p>
+  <p>🖐️ 手掌移动(散开态): 旋转视角</p>
+</div>
+
+<input type="file" id="upload-btn" accept="image/*" multiple />
+<button id="bgm-btn">🔊 BGM</button>
+<video id="video-preview" autoplay playsinline></video>
+<div id="canvas-container"></div>
+
+<!-- Three core -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/build/three.min.js"></script>
+
+<!-- three examples (non-module build) -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/postprocessing/EffectComposer.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/postprocessing/RenderPass.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.158.0/examples/js/postprocessing/UnrealBloomPass.js"></script>
+
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.2/dist/gsap.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+<script>
+/** =========================
+ *  1) 配置 & 状态机
+ * ========================= */
+const CONFIG = {
+  treeHeight: 15,
+  particleCount: 900,
+  sparkleCount: 420, // 先用 420
+  scatterRange: 40,
+  colors: {
+    green: 0x1a472a,
+    gold: 0xd4af37,
+    red:  0xff2400,
+    warmWhite: 0xfff2c6
+  },
+  states: { CLOSE:'CLOSE', SCATTER:'SCATTER', FOCUS:'FOCUS' },
+
+  gesture: {
+    pinchOn: 0.17, pinchOff: 0.22,
+    fistOn: 0.75,  fistOff: 0.90,
+    openOn: 1.25,  openOff: 1.10,
+    smoothAlpha: 0.25,
+    stateCooldownMs: 500
+  },
+
+  camera: {
+    radius: 30,
+    lookAt: new THREE.Vector3(0, 5, 0),
+    yawLimit: Math.PI * 0.6,
+    pitchLimit: Math.PI * 0.25,
+    rotLerp: 0.12
+  }
+};
+let autoSpin = 0; // 自动旋转角度
+let currentState = CONFIG.states.CLOSE;
+let scene, camera, renderer, composer, clock;
+let instancedMesh, particles = [];
+let photoMeshes = [];
+let focusTarget = null;
+let lastStateSwitchAt = 0;
+let treePoints = null, treeGeo = null, treeMat = null;
+const mix = { v: 0 }; // CLOSE=0, SCATTER/FOCUS=1
+let bgm = null;
+let bgmOn = false;
+const dummy = new THREE.Object3D();
+const tmpFocusPos = new THREE.Vector3(0, 6, 22);
+let treeYaw = 0;          // 累积旋转角
+const TREE_ROT_SPEED = 0.25;  // 弧度/秒，可调：0.12~0.35
+// Sparkles（点光层）
+let sparklePoints = null, sparkleGeo = null, sparkleMat = null;
+const SPARKLE_COLORS = [
+  new THREE.Color(0xd4af37), // gold
+  new THREE.Color(0xff2d2d), // red
+  new THREE.Color(0x32ff7e), // green
+];
+let treeGroup = null;   // 树的统一容器：树粒子 + sparkles 一起转
+let treeRoot = null; // 树 + 灯 + 照片 的父组
+let sparkleIndex = [];
+const stateBadge = document.getElementById('state-badge');
+function setStateBadge(s){ stateBadge.textContent = s; }
+
+/** =========================
+ *  2) Three.js 场景初始化（含 Bloom）
+ * ========================= */
+function initScene() {
+  scene = new THREE.Scene();
+  treeRoot = new THREE.Group();
+  scene.add(treeRoot);
+  scene.fog = new THREE.FogExp2(0x050a05, 0.02);
+
+  camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 1000);
+  camera.position.set(0, 6, CONFIG.camera.radius);
+  camera.lookAt(CONFIG.camera.lookAt);
+
+  renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ReinhardToneMapping;
+  document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+  // Lights
+  scene.add(new THREE.AmbientLight(0xffffff, 0.35));
+  const key = new THREE.PointLight(CONFIG.colors.warmWhite, 2.2, 80);
+  key.position.set(0, 10, 10);
+  scene.add(key);
+  const rim = new THREE.PointLight(CONFIG.colors.gold, 1.2, 60);
+  rim.position.set(-10, 6, -10);
+  scene.add(rim);
+
+  // Bloom（可用则用）
+  composer = null;
+  try {
+    if (typeof EffectComposer === 'function' &&
+        typeof RenderPass === 'function' &&
+        typeof UnrealBloomPass === 'function') {
+
+      composer = new EffectComposer(renderer);
+      composer.addPass(new RenderPass(scene, camera));
+
+      const bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(window.innerWidth, window.innerHeight),
+0.35, 0.55, 0.22
+      );
+      composer.addPass(bloomPass);
+    }
+  } catch (e) {
+    console.warn('Bloom init failed, fallback:', e);
+    composer = null;
+  }
+  // ===== 树容器（统一旋转用）=====
+
+  createTreeParticles();
+  createSparkles();
+  // createGroundGlow();
+
+  clock = new THREE.Clock();
+  document.getElementById('loading').style.display = 'none';
+  animate();
+}
+
+/** =========================
+ *  3) 树粒子：InstancedMesh
+ * ========================= */
+function createTreeParticles() {
+  // 先准备粒子数据
+  particles.length = 0;
+
+  const pos   = new Float32Array(CONFIG.particleCount * 3);
+  const phase = new Float32Array(CONFIG.particleCount);
+  const freq  = new Float32Array(CONFIG.particleCount);
+  const size  = new Float32Array(CONFIG.particleCount);
+
+  for (let i = 0; i < CONFIG.particleCount; i++) {
+    const t = i / (CONFIG.particleCount - 1);
+
+    const angle = t * Math.PI * 24 + Math.random() * 0.6;
+    const radius = (1 - t) * (7.2 + (Math.random() - 0.5) * 1.6);
+    const y = t * CONFIG.treeHeight;
+
+    const treePos = new THREE.Vector3(
+      Math.cos(angle) * radius,
+      y - 5,
+      Math.sin(angle) * radius
+    );
+
+
+    const scatterPos = new THREE.Vector3(
+      (Math.random() - 0.5) * CONFIG.scatterRange,
+      (Math.random() * (CONFIG.treeHeight + 6)) - 6,
+      (Math.random() - 0.5) * CONFIG.scatterRange
+    );
+
+    particles.push({
+      treePos,
+      scatterPos,
+      phase: Math.random() * Math.PI * 2
+    });
+
+    // 初始位置就是 treePos
+    pos[i * 3 + 0] = treePos.x;
+    pos[i * 3 + 1] = treePos.y;
+    pos[i * 3 + 2] = treePos.z;
+
+    phase[i] = particles[i].phase;
+    freq[i]  = 0.8 + Math.random() * 1.6;   // 主体闪烁更慢、更柔
+    size[i]  = 10 + Math.random() * 14;     // 点大小（会再用距离衰减）
+  }
+
+
+  treeGeo = new THREE.BufferGeometry();
+  treeGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  treeGeo.setAttribute('aPhase',   new THREE.BufferAttribute(phase, 1));
+  treeGeo.setAttribute('aFreq',    new THREE.BufferAttribute(freq, 1));
+  treeGeo.setAttribute('aSize',    new THREE.BufferAttribute(size, 1));
+
+  const tex = makeGlowTexture();
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+
+  treeMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+blending: THREE.NormalBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uMap: { value: tex },
+      uOpacity: { value: 0.50 }, 
+    },
+    vertexShader: `
+      attribute float aPhase;
+      attribute float aFreq;
+      attribute float aSize;
+
+      varying float vPhase;
+      varying float vFreq;
+
+      void main() {
+        vPhase = aPhase;
+        vFreq  = aFreq;
+
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(1.0, -mvPosition.z);
+
+        // 主体点：更大、更柔
+        gl_PointSize = aSize * (20.0 / dist);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uTime;
+      uniform float uOpacity;
+
+      varying float vPhase;
+      varying float vFreq;
+
+      void main() {
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+
+ 
+        float tw = 0.75 + 0.25 * (0.5 + 0.5 * sin(uTime * vFreq + vPhase));
+
+        vec3 base = vec3(1.0, 0.92, 0.70);
+        vec3 rgb = base * tw;
+
+        float a = tex.a * tw * uOpacity;
+        gl_FragColor = vec4(rgb, a);
+      }
+    `
+  });
+
+treePoints = new THREE.Points(treeGeo, treeMat);
+treeRoot.add(treePoints);
+}
+
+/** =========================
+ *  4) Sparkles：点光层
+ * ========================= */
+function makeGlowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(64,64,0, 64,64,64);
+  g.addColorStop(0.0, 'rgba(255,240,200,1)');
+  g.addColorStop(0.2, 'rgba(255,220,120,0.9)');
+  g.addColorStop(0.5, 'rgba(255,180,60,0.35)');
+  g.addColorStop(1.0, 'rgba(255,180,60,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0,0,128,128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createSparkles() {
+  const tex = makeGlowTexture();
+
+  sparkleGeo = new THREE.BufferGeometry();
+  const pos   = new Float32Array(CONFIG.sparkleCount * 3);
+  const col   = new Float32Array(CONFIG.sparkleCount * 3);
+  const phase = new Float32Array(CONFIG.sparkleCount);
+  const freq  = new Float32Array(CONFIG.sparkleCount);
+  const size  = new Float32Array(CONFIG.sparkleCount);
+
+  // 均匀采样 particles
+  sparkleIndex = [];
+  const step = CONFIG.particleCount / CONFIG.sparkleCount;
+
+  for (let i = 0; i < CONFIG.sparkleCount; i++) {
+    const base = i * step;
+    const jitter = (Math.random() - 0.5) * step * 0.6;
+    let idx = Math.floor(base + jitter);
+    idx = Math.max(0, Math.min(CONFIG.particleCount - 1, idx));
+    sparkleIndex[i] = idx;
+
+    const p = particles[idx].treePos;
+
+    pos[i*3+0] = p.x;
+    pos[i*3+1] = p.y;
+    pos[i*3+2] = p.z;
+
+    // hn: 0(底) -> 1(顶)
+    const hn = (p.y + 5) / CONFIG.treeHeight;
+
+    // 红绿主要集中下 60%
+    let c;
+    const r = Math.random();
+
+    if (hn <= 0.60) {
+      // 下 60%：绿更多，红少一点，金打底
+      if (r < 0.42) c = SPARKLE_COLORS[0];      // gold
+      else if (r < 0.82) c = SPARKLE_COLORS[2]; // green
+      else c = SPARKLE_COLORS[1];               // red
+    } else {
+      // 上面：以金/暖白为主，少量红绿点缀
+      if (r < 0.88) c = SPARKLE_COLORS[0];
+      else if (r < 0.95) c = SPARKLE_COLORS[1];
+      else c = SPARKLE_COLORS[2];
+    }
+
+    col[i*3+0] = c.r;
+    col[i*3+1] = c.g;
+    col[i*3+2] = c.b;
+
+    phase[i] = Math.random() * Math.PI * 2;
+    freq[i]  = 1.1 + Math.random() * 2.1;    
+    size[i]  = 6.5 + Math.random() * 10.0;    // 更柔和：别太大
+  }
+
+  sparkleGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  sparkleGeo.setAttribute('aColor',   new THREE.BufferAttribute(col, 3));
+  sparkleGeo.setAttribute('aPhase',   new THREE.BufferAttribute(phase, 1));
+  sparkleGeo.setAttribute('aFreq',    new THREE.BufferAttribute(freq, 1));
+  sparkleGeo.setAttribute('aSize',    new THREE.BufferAttribute(size, 1));
+
+  sparkleMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    uniforms: {
+      uTime:    { value: 0 },
+      uMap:     { value: tex },
+      uOpacity: { value: 0.55 },
+    },
+    vertexShader: `
+      attribute vec3 aColor;
+      attribute float aPhase;
+      attribute float aFreq;
+      attribute float aSize;
+
+      varying vec3 vColor;
+      varying float vPhase;
+      varying float vFreq;
+
+      void main() {
+        vColor = aColor;
+        vPhase = aPhase;
+        vFreq  = aFreq;
+
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        float dist = max(1.0, -mvPosition.z);
+        gl_PointSize = aSize * (95.0 / dist);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uMap;
+      uniform float uTime;
+      uniform float uOpacity;
+
+      varying vec3 vColor;
+      varying float vPhase;
+      varying float vFreq;
+
+      void main() {
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+
+        // 柔和闪烁：不要忽明忽暗太狠
+        float tw = 0.65 + 0.35 * (0.5 + 0.5 * sin(uTime * vFreq + vPhase));
+
+        vec3 rgb = vColor * tw;
+        float a = tex.a * tw * uOpacity;
+
+        gl_FragColor = vec4(rgb, a);
+      }
+    `
+  });
+
+sparklePoints = new THREE.Points(sparkleGeo, sparkleMat);
+treeRoot.add(sparklePoints);
+}
+
+
+
+/** =========================
+ *  6) 相机旋转：yaw/pitch（散开态）
+ * ========================= */
+let targetYaw = 0, targetPitch = 0;
+function updateCameraRotation(palmX, palmY){
+  targetYaw = THREE.MathUtils.clamp(palmX * CONFIG.camera.yawLimit * 2.0, -CONFIG.camera.yawLimit, CONFIG.camera.yawLimit);
+  targetPitch = THREE.MathUtils.clamp(-palmY * CONFIG.camera.pitchLimit * 2.0, -CONFIG.camera.pitchLimit, CONFIG.camera.pitchLimit);
+}
+
+function applyCameraOrbit(){
+  const cur = camera.position.clone().sub(CONFIG.camera.lookAt);
+  const radius = cur.length();
+
+  const sph = new THREE.Spherical().setFromVector3(cur);
+  const desiredTheta = targetYaw;
+  const desiredPhi = THREE.MathUtils.clamp(Math.PI/2 - targetPitch, 0.35, Math.PI - 0.35);
+
+  sph.theta = THREE.MathUtils.lerp(sph.theta, desiredTheta, CONFIG.camera.rotLerp);
+  sph.phi   = THREE.MathUtils.lerp(sph.phi, desiredPhi, CONFIG.camera.rotLerp);
+
+  const newPos = new THREE.Vector3().setFromSpherical(sph).setLength(radius).add(CONFIG.camera.lookAt);
+  camera.position.copy(newPos);
+  camera.lookAt(CONFIG.camera.lookAt);
+}
+
+/** =========================
+ *  7) 手势：稳定判定
+ * ========================= */
+const videoElement = document.getElementById('video-preview');
+
+const hands = new Hands({
+  locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7,
+  minTrackingConfidence: 0.7
+});
+
+hands.onResults(onHandResults);
+
+const cameraMP = new Camera(videoElement, {
+  onFrame: async () => { await hands.send({ image: videoElement }); },
+  width: 640, height: 480
+});
+cameraMP.start().catch(err => console.warn('Camera start failed:', err));
+
+const gestureLP = { pinch: 1, spread: 1, palmX: 0, palmY: 0 };
+let pinchActive = false, openActive = false, fistActive = false;
+
+function smoothUpdate(key, value){
+  gestureLP[key] = gestureLP[key] * (1 - CONFIG.gesture.smoothAlpha) + value * CONFIG.gesture.smoothAlpha;
+}
+
+function palmSize(landmarks){
+  const a = landmarks[0], b = landmarks[9];
+  return Math.hypot(a.x - b.x, a.y - b.y) + 1e-6;
+}
+
+function avgTipToPalm(landmarks){
+  const palm = landmarks[0];
+  const tips = [4,8,12,16,20];
+  let sum = 0;
+  for (const idx of tips) sum += Math.hypot(landmarks[idx].x - palm.x, landmarks[idx].y - palm.y);
+  return sum / tips.length;
+}
+
+function onHandResults(results) {
+  if (!results.multiHandLandmarks || results.multiHandLandmarks.length === 0) return;
+
+  const lm = results.multiHandLandmarks[0];
+  const scale = palmSize(lm);
+
+  const pinchRatio = Math.hypot(lm[8].x - lm[4].x, lm[8].y - lm[4].y) / scale;
+  const spreadRatio = avgTipToPalm(lm) / scale;
+
+  smoothUpdate('pinch', pinchRatio);
+  smoothUpdate('spread', spreadRatio);
+  smoothUpdate('palmX', lm[0].x - 0.5);
+  smoothUpdate('palmY', lm[0].y - 0.5);
+
+  if (!pinchActive && gestureLP.pinch < CONFIG.gesture.pinchOn) pinchActive = true;
+  if (pinchActive && gestureLP.pinch > CONFIG.gesture.pinchOff) pinchActive = false;
+
+  if (!fistActive && gestureLP.spread < CONFIG.gesture.fistOn) fistActive = true;
+  if (fistActive && gestureLP.spread > CONFIG.gesture.fistOff) fistActive = false;
+
+  if (!openActive && gestureLP.spread > CONFIG.gesture.openOn) openActive = true;
+  if (openActive && gestureLP.spread < CONFIG.gesture.openOff) openActive = false;
+
+  const now = performance.now();
+  const canSwitch = now - lastStateSwitchAt > CONFIG.gesture.stateCooldownMs;
+
+  if (canSwitch) {
+    if (pinchActive && currentState !== CONFIG.states.FOCUS && photoMeshes.length > 0) {
+      if (currentState === CONFIG.states.CLOSE) {
+        transitionTo(CONFIG.states.SCATTER);
+        setTimeout(()=> {
+          focusByHandRay();
+          transitionTo(CONFIG.states.FOCUS);
+        }, 260);
+      } else {
+        focusByHandRay();
+        transitionTo(CONFIG.states.FOCUS);
+      }
+      lastStateSwitchAt = now;
+    } else if (fistActive && currentState !== CONFIG.states.CLOSE) {
+      focusTarget = null;
+      transitionTo(CONFIG.states.CLOSE);
+      lastStateSwitchAt = now;
+    } else if (openActive && currentState !== CONFIG.states.SCATTER) {
+      focusTarget = null;
+      transitionTo(CONFIG.states.SCATTER);
+      lastStateSwitchAt = now;
+    }
+  }
+
+  if (currentState === CONFIG.states.SCATTER) {
+    updateCameraRotation(gestureLP.palmX, gestureLP.palmY);
+  }
+
+if (currentState === CONFIG.states.FOCUS && focusTarget) {
+  const tx = gestureLP.palmX * 6;
+  const ty = -gestureLP.palmY * 4 + 5;
+  gsap.to(focusTarget.position, { x: tx, y: ty, duration: 0.18, overwrite:true });
+
+  // pinch 越小表示越“捏紧”
+  // gestureLP.pinch 一般在 0.10~0.35 附近波动
+  const pinch = THREE.MathUtils.clamp(gestureLP.pinch, 0.10, 0.35);
+  const k = THREE.MathUtils.inverseLerp(0.35, 0.10, pinch); // 0~1（越捏越大）
+  const targetS = THREE.MathUtils.lerp(2.2, 6.2, k);        // 最小/最大倍数可调
+
+  // 平滑一点，避免抖动
+  const curS = focusTarget.scale.x;
+  const s = THREE.MathUtils.lerp(curS, targetS, 0.18);
+  focusTarget.scale.setScalar(s);
+}
+}
+
+/** =========================
+ *  8) 抓取照片：Raycaster
+ * ========================= */
+function focusByHandRay(){
+  if (photoMeshes.length === 0) return;
+
+  const ndc = new THREE.Vector2(
+    THREE.MathUtils.clamp(gestureLP.palmX * 2.0, -1, 1),
+    THREE.MathUtils.clamp(gestureLP.palmY * 2.0, -1, 1)
+  );
+
+  const raycaster = new THREE.Raycaster();
+  raycaster.setFromCamera(ndc, camera);
+
+  const hits = raycaster.intersectObjects(photoMeshes, false);
+  focusTarget = hits.length ? hits[0].object : photoMeshes[0];
+}
+
+/** =========================
+ *  9) 状态过渡（升级版B）
+ * ========================= */
+function transitionTo(state) {
+  currentState = state;
+  setStateBadge(state);
+
+  // 粒子混合：CLOSE=0，SCATTER/FOCUS=1
+  const targetMix = (state === CONFIG.states.CLOSE) ? 0 : 1;
+  gsap.to(mix, {
+    v: targetMix,
+    duration: 1.15,
+    ease: "power2.inOut",
+    overwrite: true
+  });
+
+  for (let i = 0; i < photoMeshes.length; i++) {
+    const mesh = photoMeshes[i];
+
+    // ✅ 任何非FOCUS状态先关高亮，避免残留
+    if (state !== CONFIG.states.FOCUS) setPhotoHighlight(mesh, false);
+
+    // ✅ group 没 material：透明度要改 photoMesh.material
+    const pm = mesh.userData?.photoMesh;
+    const pmMat = pm?.material;
+
+    if (state === CONFIG.states.FOCUS) {
+      if (mesh === focusTarget) {
+        setPhotoHighlight(mesh, true);
+
+        gsap.to(mesh.position, { x: 0, y: 5, z: 12, duration: 0.9, ease: "power3.out", overwrite: true });
+        gsap.to(mesh.scale,    { x: 4.6, y: 4.6, z: 4.6, duration: 0.9, ease: "power3.out", overwrite: true });
+
+        if (pmMat) gsap.to(pmMat, { opacity: 1.0, duration: 0.5, overwrite: true });
+      } else {
+        setPhotoHighlight(mesh, false);
+
+        gsap.to(mesh.scale, { x: 1, y: 1, z: 1, duration: 0.6, overwrite: true });
+        if (pmMat) gsap.to(pmMat, { opacity: 0.35, duration: 0.6, overwrite: true });
+      }
+
+    } else if (state === CONFIG.states.SCATTER) {
+      const rp = new THREE.Vector3(
+        (Math.random() - 0.5) * 22,
+        Math.random() * 16,
+        (Math.random() - 0.5) * 22
+      );
+
+      gsap.to(mesh.position, { x: rp.x, y: rp.y, z: rp.z, duration: 1.0, ease: "power2.inOut", overwrite: true });
+      gsap.to(mesh.scale,    { x: 1, y: 1, z: 1, duration: 0.8, overwrite: true });
+      if (pmMat) gsap.to(pmMat, { opacity: 0.95, duration: 0.6, overwrite: true });
+
+    } else { // CLOSE
+      const tt = i / Math.max(1, photoMeshes.length - 1);
+      const ang = tt * Math.PI * 2;
+      const r = 3.0 + Math.random() * 0.8;
+      const y = -2 + tt * 10;
+      const tp = new THREE.Vector3(Math.cos(ang) * r, y, Math.sin(ang) * r);
+
+      gsap.to(mesh.position, { x: tp.x, y: tp.y, z: tp.z, duration: 1.2, ease: "power2.inOut", overwrite: true });
+      gsap.to(mesh.scale,    { x: 0.9, y: 0.9, z: 0.9, duration: 1.0, overwrite: true });
+      if (pmMat) gsap.to(pmMat, { opacity: 0.85, duration: 0.8, overwrite: true });
+    }
+  }
+}
+
+/** =========================
+ *  10) 渲染循环
+ * ========================= */
+function animate() {
+  requestAnimationFrame(animate);
+
+  const dt = clock.getDelta();
+  const t  = clock.getElapsedTime();
+  const m  = mix.v; // 0=CLOSE, 1=SCATTER/FOCUS
+
+  // 1) CLOSE 自动旋转
+  if (currentState === CONFIG.states.CLOSE) {
+    treeYaw += dt * TREE_ROT_SPEED;
+  }
+  if (treeRoot) treeRoot.rotation.y = treeYaw;
+
+  // 2) 内层 treePoints：每帧按 mix.v 重算 position（写 x/y/z，别用 rx/rz）
+  if (treeGeo && treeMat) {
+    treeMat.uniforms.uTime.value = t;
+
+    const arr = treeGeo.attributes.position.array;
+
+    for (let i = 0; i < CONFIG.particleCount; i++) {
+      const p = particles[i];
+
+      let x = p.treePos.x + (p.scatterPos.x - p.treePos.x) * m;
+      let y = p.treePos.y + (p.scatterPos.y - p.treePos.y) * m;
+      let z = p.treePos.z + (p.scatterPos.z - p.treePos.z) * m;
+
+      // 漂浮
+      if (currentState !== CONFIG.states.CLOSE) {
+        y += Math.sin(t * 1.10 + p.phase + i * 0.01) * 0.030;
+        x += Math.cos(t * 0.85 + p.phase) * 0.010;
+        z += Math.sin(t * 0.75 + p.phase) * 0.010;
+      } else {
+        y += Math.sin(t * 1.70 + p.phase) * 0.008;
+      }
+
+      arr[i * 3 + 0] = x;
+      arr[i * 3 + 1] = y;
+      arr[i * 3 + 2] = z;
+    }
+
+    treeGeo.attributes.position.needsUpdate = true;
+  }
+
+  // 3) 外层 sparklePoints：同样写 x/y/z（别用 rx/rz）
+  if (sparkleGeo && sparkleMat) {
+    sparkleMat.uniforms.uTime.value = t;
+
+    const arr = sparkleGeo.attributes.position.array;
+
+    for (let i = 0; i < CONFIG.sparkleCount; i++) {
+      const idx = (typeof sparkleIndex !== 'undefined' && sparkleIndex.length)
+        ? sparkleIndex[i]
+        : i;
+
+      const p = particles[idx];
+
+      let x = p.treePos.x + (p.scatterPos.x - p.treePos.x) * m;
+      let y = p.treePos.y + (p.scatterPos.y - p.treePos.y) * m;
+      let z = p.treePos.z + (p.scatterPos.z - p.treePos.z) * m;
+
+      // 外层漂浮略大一点
+      if (currentState !== CONFIG.states.CLOSE) {
+        y += Math.sin(t * 1.05 + p.phase) * 0.022;
+        x += Math.cos(t * 0.80 + p.phase) * 0.008;
+        z += Math.sin(t * 0.70 + p.phase) * 0.008;
+      }
+
+      arr[i * 3 + 0] = x;
+      arr[i * 3 + 1] = y;
+      arr[i * 3 + 2] = z;
+    }
+
+    sparkleGeo.attributes.position.needsUpdate = true;
+  }
+
+  // 4) 相机逻辑（你原来的）
+  if (currentState === CONFIG.states.SCATTER) applyCameraOrbit();
+
+  if (currentState === CONFIG.states.CLOSE) {
+    targetYaw = 0;
+    targetPitch = 0;
+    applyCameraOrbit();
+  }
+
+  if (currentState === CONFIG.states.FOCUS) {
+    camera.position.lerp(tmpFocusPos, 0.06);
+    camera.lookAt(CONFIG.camera.lookAt);
+  }
+
+  // 5) 渲染
+  if (composer) composer.render();
+  else renderer.render(scene, camera);
+}
+
+
+
+
+
+/** =========================
+ *  11) 照片上传
+ * ========================= */
+ 
+ function createPhotoWithFrame(tex){
+   // 让照片不变形：根据图片宽高比调整 plane
+   const imgW = tex.image?.width  || 1;
+   const imgH = tex.image?.height || 1;
+   const aspect = imgW / imgH;
+ 
+   const baseH = 2.2;
+   const baseW = baseH * aspect;
+ 
+   // ✅ 照片平面（有 map）
+   const photoMat = new THREE.MeshStandardMaterial({
+     map: tex,
+     side: THREE.DoubleSide,
+     transparent: true,
+     opacity: 0.98,
+     roughness: 0.85,
+     metalness: 0.05,
+     emissive: 0x000000,
+     emissiveIntensity: 0.0
+   });
+ 
+   const photoGeo = new THREE.PlaneGeometry(baseW, baseH);
+   const photoMesh = new THREE.Mesh(photoGeo, photoMat);
+ 
+   // ✅ 相框（四条细边：用 Plane 做更省心）
+   const frame = new THREE.Group();
+ 
+   const frameColor = 0xd4af37;           // 金色
+   const frameMat = new THREE.MeshBasicMaterial({
+     color: frameColor,
+     transparent: true,
+     opacity: 0.95
+   });
+ 
+   const thickness = Math.max(0.06, Math.min(0.12, baseH * 0.06)); // 边框厚度可调
+   const w = baseW, h = baseH;
+ 
+   // 上下边
+   const topGeo = new THREE.PlaneGeometry(w + thickness*2, thickness);
+   const botGeo = new THREE.PlaneGeometry(w + thickness*2, thickness);
+   const top = new THREE.Mesh(topGeo, frameMat);
+   const bot = new THREE.Mesh(botGeo, frameMat);
+   top.position.set(0,  h/2 + thickness/2, 0.001);
+   bot.position.set(0, -h/2 - thickness/2, 0.001);
+ 
+   // 左右边
+   const leftGeo  = new THREE.PlaneGeometry(thickness, h);
+   const rightGeo = new THREE.PlaneGeometry(thickness, h);
+   const left  = new THREE.Mesh(leftGeo, frameMat);
+   const right = new THREE.Mesh(rightGeo, frameMat);
+   left.position.set( -w/2 - thickness/2, 0, 0.001);
+   right.position.set( w/2 + thickness/2, 0, 0.001);
+ 
+   frame.add(top, bot, left, right);
+ 
+   // ✅ group：把 photoMesh & frame 绑一起，后面缩放/移动都对它做
+   const g = new THREE.Group();
+   g.add(photoMesh);
+   g.add(frame);
+ 
+   // 方便后面 focus 时访问
+   g.userData.photoMesh = photoMesh;
+   g.userData.frame = frame;
+ 
+   return g;
+ }
+ 
+ function setPhotoHighlight(photoGroup, on) {
+   if (!photoGroup) return;
+ 
+   const pm = photoGroup.userData.photoMesh;
+   const frame = photoGroup.userData.frame;
+ 
+   if (pm && pm.material) {
+     // 用 emissive 做高亮（不会把贴图洗白太夸张）
+     pm.material.emissive = new THREE.Color(0xffd36a);
+     pm.material.emissiveIntensity = on ? 0.55 : 0.0;
+     pm.material.needsUpdate = true;
+   }
+ 
+   if (frame) {
+     frame.traverse(obj => {
+       if (obj.isMesh && obj.material) {
+         obj.material.opacity = on ? 1.0 : 0.75;
+         // 让边框更亮一点
+         obj.material.color = new THREE.Color(on ? 0xffd36a : 0xd4af37);
+         obj.material.needsUpdate = true;
+       }
+     });
+   }
+ }
+document.getElementById('upload-btn').addEventListener('change', (e) => {
+  const files = e.target.files;
+  for (let file of files) {
+    const url = URL.createObjectURL(file);
+
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      url,
+      (tex) => {
+
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.needsUpdate = true;
+
+        const photo = createPhotoWithFrame(tex);
+        photo.position.set((Math.random()-0.5)*20, Math.random()*15, (Math.random()-0.5)*20);
+        treeRoot.add(photo);
+
+
+        photoMeshes.push(photo);
+
+        URL.revokeObjectURL(url);
+      },
+      undefined,
+      (err) => {
+        console.warn('Texture load failed:', err);
+      }
+    );
+  }
+
+  // 清空 input，避免同一个文件再次选择不触发 change
+  e.target.value = '';
+});
+
+function initBGM() {
+  // 你把 bgm.mp3 放到同目录；或换成你的 URL
+  bgm = new Audio("bgm.mp3");
+  bgm.loop = true;
+  bgm.volume = 0.35; // 0~1
+
+  const btn = document.getElementById("bgm-btn");
+  if (!btn) {
+    console.warn("BGM button #bgm-btn not found.");
+    return;
+  }
+
+  btn.addEventListener("click", async () => {
+    try {
+      if (!bgmOn) {
+        await bgm.play();   // 必须由用户点击触发，否则浏览器会拦
+        bgmOn = true;
+        btn.textContent = "🔇 BGM";
+      } else {
+        bgm.pause();
+        bgmOn = false;
+        btn.textContent = "🔊 BGM";
+      }
+    } catch (e) {
+      console.warn("BGM play blocked:", e);
+      alert("浏览器限制自动播放：请再点一次 BGM 按钮~");
+    }
+  });
+}
+
+/** =========================
+ *  12) Resize
+ * ========================= */
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  if (composer) composer.setSize(window.innerWidth, window.innerHeight);
+});
+
+/** =========================
+ *  13) 启动
+ * ========================= */
+initScene();
+initBGM();
+
+</script>
+</body>
+</html>
